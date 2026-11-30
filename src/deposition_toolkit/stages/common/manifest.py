@@ -29,14 +29,16 @@ STRUCTURE_FILE_PATTERNS = (
     "*_sf.cif",
     "*_sf.mmcif",
     "*_sf.ent",
+    "*_refln.cif"
 )
 COORDINATE_PATTERNS = (
     "*_enriched_struc.cif",
     "*_enriched_struc.mmcif",
     "*_struc.cif",
     "*_struc.mmcif",
+    "*_model.cif",
 )
-RESTRAINT_PATTERNS = ("*_lig.cif", "*_lig.mmcif")
+RESTRAINT_PATTERNS = ("*_lig.cif", "*_lig.mmcif", "*_mogul.cif")
 STRUCTURE_FACTOR_PATTERNS = ("*_sf.cif", "*_sf.mmcif", "*_sf.ent", "r*sf.ent")
 
 
