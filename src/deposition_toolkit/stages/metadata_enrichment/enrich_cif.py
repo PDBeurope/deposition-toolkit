@@ -658,13 +658,13 @@ def enrich_cif_file(
     dictionary_path: Path | None | EllipsisType = ...,
     validation_log_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Enrich a CIF, using the configured dictionary unless None disables validation."""
+    """Enrich the first CIF block, using the configured dictionary unless None disables validation."""
     input_cif = Path(input_cif)
     input_json = Path(input_json)
     output_cif = Path(output_cif or input_cif)
     logger.info("Reading input CIF...")
     doc = gemmi.cif.read_file(str(input_cif))
-    block = doc.sole_block()
+    block = doc[0]
 
     storage = CifDataStorage()
     storage.populate_from_cif_block(block)
