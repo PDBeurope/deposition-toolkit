@@ -4,7 +4,12 @@ import argparse
 import logging
 from pathlib import Path
 
-from deposition_toolkit.stages.common.manifest import find_matching_files, relative_to_work_dir, update_step
+from deposition_toolkit.stages.common.manifest import (
+    find_coordinate_files,
+    find_matching_files,
+    relative_to_work_dir,
+    update_step,
+)
 
 from .shared import (
     print_run_summary,
@@ -52,14 +57,17 @@ def run(args: argparse.Namespace) -> int:
     ):
         for structure_dir in structure_dirs:
             with structure_log(work_dir, structure_dir, STEP_RESOLUTION_CLEANUP):
-                files = find_matching_files(structure_dir, (pattern,))
+                files = (
+                    find_matching_files(structure_dir, (pattern,))
+                    if pattern else find_coordinate_files(structure_dir)
+                )
                 if not files:
                     update_step(
                         structure_dir,
                         STEP_RESOLUTION_CLEANUP,
                         "not applicable",
                         output=relative_to_work_dir(log_path, work_dir),
-                        error=f"No files matching {pattern!r}.",
+                        error=f"No files matching {pattern!r}." if pattern else "No coordinate files found.",
                     )
                     continue
                 results = []

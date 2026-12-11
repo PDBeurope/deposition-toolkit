@@ -24,7 +24,7 @@ flowchart TD
     I -->|No| K[Return counts without writing CIF]
 ```
 
-All five operations are enabled by default; YAML can disable them individually. The default file pattern is `*_struc.cif`, block index `0`, and empty suffix (overwrite input).
+All five operations are enabled by default; YAML can disable them individually. Files are selected by the shared `manifest.find_coordinate_files()` rules, including `.mmcif` and model files, with enriched coordinates preferred within each structure. An explicit `--pattern` or YAML `coordinate_file_pattern` overrides this selection. The default block index is `0`, and the default suffix is empty (overwrite input).
 
 | Operation | Exact behavior |
 | --- | --- |

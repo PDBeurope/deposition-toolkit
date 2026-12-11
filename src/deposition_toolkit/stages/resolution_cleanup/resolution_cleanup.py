@@ -41,6 +41,11 @@ from datetime import datetime
 from pathlib import Path
 import logging
 
+from deposition_toolkit.stages.common.manifest import (
+    discover_structure_dirs,
+    find_coordinate_files,
+)
+
 try:
     import gemmi
 except ImportError:
@@ -151,7 +156,8 @@ class ResolutionConfig:
 class BatchConfig:
     """Configuration for batch processing of CIF files."""
     
-    coordinate_file_pattern: str = '*_struc.cif'
+    # Optional override; otherwise use the shared coordinate-file discovery rules.
+    coordinate_file_pattern: str | None = None
     output_suffix: str = ''  # Empty = overwrite input
     # Default decimal places for rounding resolution values
     res_decimal_places: int = 2
@@ -716,19 +722,31 @@ class ResolutionWorkflow:
         
         return results
     
+    @staticmethod
+    def find_batch_files(input_dir, pattern=None):
+        """Use shared discovery by default, preserving explicit recursive globs."""
+        input_dir = Path(input_dir)
+        if pattern:
+            return sorted(path for path in input_dir.rglob(pattern) if path.is_file())
+        return sorted(
+            cif_file
+            for structure_dir in discover_structure_dirs(input_dir)
+            for cif_file in find_coordinate_files(structure_dir)
+        )
+
     @classmethod
-    def process_batch(cls, input_dir, pattern='*_updated.cif', do_round=False, do_round_stats=False,
+    def process_batch(cls, input_dir, pattern=None, do_round=False, do_round_stats=False,
                       do_sort=False, do_compare=False, do_sync=False, dry_run=False, res_decimal_places=None,
                       stats_decimal_places=None, block_index=None, output_suffix=''):
-        """Process all CIF files matching pattern. Returns (processed, skipped)."""
+        """Process discovered coordinate files. Returns (processed, skipped)."""
         input_dir = Path(input_dir)
-        cif_files = sorted(input_dir.rglob(pattern))
+        cif_files = cls.find_batch_files(input_dir, pattern)
         
         if not cif_files:
-            logger.warning(f"No files matching '{pattern}' found in {input_dir}")
+            logger.warning(f"No coordinate files found in {input_dir} (pattern override: {pattern!r})")
             return 0, 0
         
-        logger.info(f"Found {len(cif_files)} files matching '{pattern}'")
+        logger.info(f"Found {len(cif_files)} coordinate files (pattern override: {pattern!r})")
         logger.info("=" * 60)
         
         processed = 0
@@ -818,7 +836,7 @@ def main():
     parser.add_argument("--batch", action="store_true",
                         help="Process all CIF files in directory tree")
     parser.add_argument("--pattern", "-p",
-                        help="Glob pattern for batch mode (default: from config)")
+                        help="Override batch file discovery with a glob pattern (default: shared coordinate rules)")
     parser.add_argument("-o", "--output-suffix",
                         help="Suffix for output filenames, e.g. _test (default: from config; "
                              "empty overwrites the input file)")
@@ -884,11 +902,11 @@ def main():
         logger.info("Resolution Cleanup - Batch Mode")
         logger.info("=" * 60)
         
-        # Confirm before the first write; the same glob process_batch will use
+        # Confirm the same file selection that process_batch will use.
         if not output_suffix and not args.dry_run:
-            targets = sorted(input_path.rglob(pattern))
+            targets = ResolutionWorkflow.find_batch_files(input_path, pattern)
             if not targets:
-                logger.warning(f"No files matching '{pattern}' found in {input_path}")
+                logger.warning(f"No coordinate files found in {input_path} (pattern override: {pattern!r})")
                 return 0
             if not confirm_overwrite(targets, assume_yes=args.yes):
                 return 1

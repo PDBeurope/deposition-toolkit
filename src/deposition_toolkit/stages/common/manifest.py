@@ -176,7 +176,10 @@ def relative_to_work_dir(path: str | Path, work_dir: Path) -> str:
 
 
 def _has_structure_files(path: Path) -> bool:
-    return any(next(path.glob(pattern), None) for pattern in STRUCTURE_FILE_PATTERNS)
+    return any(
+        next(path.glob(pattern), None)
+        for pattern in (*STRUCTURE_FILE_PATTERNS, *COORDINATE_PATTERNS)
+    )
 
 
 def _should_prune(path: Path, work_dir: Path) -> bool:

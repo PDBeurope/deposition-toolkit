@@ -107,7 +107,7 @@ Local sessions default to `~/.onedep/sessions`; `session_dir` can be configured 
 Only an explicit `--config /path/cleanup.yml` loads YAML. Missing keys keep defaults:
 
 ```yaml
-coordinate_file_pattern: '*_struc.cif'
+coordinate_file_pattern: null  # Shared coordinate-file discovery; set a glob to override
 output_file_suffix: ''
 res_decimal_places: 2
 stats_decimal_places: 3
