@@ -34,6 +34,37 @@ from .shared import (
 LOGGER = logging.getLogger("deposition_toolkit")
 
 
+def _registry_lookup_failure_reason(exc: Exception) -> str:
+    """Explain failures without exposing driver messages or validation inputs."""
+    from pydantic import ValidationError
+    from sqlalchemy.exc import MultipleResultsFound, SQLAlchemyError
+
+    from deposition_toolkit.ledger.depositions import MissingDepositionSession
+
+    if isinstance(exc, MissingDepositionSession):
+        return "Existing registry entry has no saved OneDep session ID; reconcile the registry before retrying."
+    if isinstance(exc, ValidationError):
+        fields = sorted({str(error["loc"][0]) for error in exc.errors(include_input=False) if error["loc"]})
+        return (
+            "Invalid or missing registry identity/database configuration fields: "
+            + ", ".join(fields)
+            + ". Dataset identity is derived from manifest source_tarball."
+        )
+    if isinstance(exc, MultipleResultsFound):
+        return "Multiple registry entries match this identity; reconcile duplicates and check the unique constraint."
+    if isinstance(exc, SQLAlchemyError):
+        sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
+        reasons = {
+            "42P01": "Registry table is missing or not visible in the database search path; check ledger current/upgrade and schema settings.",
+            "42703": "Registry column is missing; check ledger current/upgrade and schema consistency.",
+            "42501": "Database role lacks permission to read the registry table or its schema.",
+        }
+        if sqlstate in reasons:
+            return reasons[sqlstate]
+        return f"Database lookup failed ({type(exc).__name__}); check connectivity, registry schema and database permissions."
+    return "Invalid registry lookup configuration or identity; check manifest source_tarball and structure_id."
+
+
 def register(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser("deposit", help="Upload each active structure through OneDep.")
     parser.add_argument("work_dir")
@@ -99,15 +130,19 @@ def run(
                         try:
                             progress.stage("Checking the deposition registry")
                             session_id = lookup(dataset_from_manifest(manifest), manifest["structure_id"])
-                        except (ValueError, SQLAlchemyError):
+                        except (ValueError, SQLAlchemyError) as exc:
+                            reason = _registry_lookup_failure_reason(exc)
+                            error = (
+                                "Deposition registry lookup failed; no upload was started. "
+                                + reason
+                            )
                             LOGGER.error(
-                                "Deposition registry lookup failed for %s. Check database settings, "
-                                "migrations, manifest identity and saved session availability; no upload was started.",
-                                manifest["structure_id"],
+                                "Deposition registry lookup failed for %s; no upload was started. %s",
+                                manifest["structure_id"], reason,
                             )
                             update_step(
                                 structure_dir, STEP_DEPOSITION, "failed",
-                                error="Deposition registry lookup failed; no upload was started.",
+                                error=error,
                             )
                             any_failed = True
                             break

@@ -8,6 +8,10 @@ from .models import DepositionRegistry
 from .schemas import DepositionIdentity, DepositionRegistration
 
 
+class MissingDepositionSession(ValueError):
+    """A registry entry exists but cannot safely be resumed."""
+
+
 def find_session_id(dataset: str, structure_id: str) -> str | None:
     identity = DepositionIdentity(dataset=dataset, structure_id=structure_id)
     with session_scope() as session:
@@ -20,7 +24,7 @@ def find_session_id(dataset: str, structure_id: str) -> str | None:
         if entry is None:
             return None
         if not entry.session_id:
-            raise ValueError("Existing deposition has no saved OneDep session; reconcile the registry before uploading.")
+            raise MissingDepositionSession("Existing deposition has no saved OneDep session; reconcile the registry before uploading.")
         return entry.session_id
 
 

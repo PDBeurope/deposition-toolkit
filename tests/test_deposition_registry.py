@@ -205,6 +205,60 @@ class DepositCommandRegistryTests(RegistryFixture):
             self.assertEqual(deposit.run(self.args), 1)
         stage.assert_not_called()
 
+    def test_missing_registry_table_reports_reason_without_driver_details(self):
+        # A successful connection check does not guarantee the registry exists.
+        class MissingTable(Exception):
+            sqlstate = '42P01'
+
+        failure = OperationalError('sensitive query', {'secret': 'private-value'},
+                                   MissingTable('private-driver-details'))
+        with patch('deposition_toolkit.ledger.depositions.find_session_id', side_effect=failure), \
+             patch.object(deposit, 'deposit_structure') as stage, \
+             self.assertLogs('deposition_toolkit', level='ERROR') as logs:
+            self.assertEqual(deposit.run(self.args), 1)
+        stage.assert_not_called()
+        error = load_manifest(self.structure_dir)['steps']['deposition']['error']
+        self.assertIn('Registry table is missing', error)
+        self.assertIn('ledger current/upgrade', error)
+        for secret in ('sensitive query', 'private-value', 'private-driver-details'):
+            self.assertNotIn(secret, error + '\n'.join(logs.output))
+
+    def test_missing_manifest_dataset_reports_identity_failure(self):
+        write_manifest(self.structure_dir, {'structure_id': 'model', 'steps': {}})
+        with patch.object(deposit, 'deposit_structure') as stage, \
+             self.assertLogs('deposition_toolkit', level='ERROR'):
+            self.assertEqual(deposit.run(self.args), 1)
+        stage.assert_not_called()
+        error = load_manifest(self.structure_dir)['steps']['deposition']['error']
+        self.assertIn('fields: dataset', error)
+        self.assertIn('source_tarball', error)
+
+    def test_existing_entry_without_session_reports_reconciliation(self):
+        with Session(self.engine) as session, session.begin():
+            session.add(DepositionRegistry(
+                dataset='dataset', structure_id='model', dep_id='D_manual',
+                automated_depostion=False,
+            ))
+        with patch.object(deposit, 'deposit_structure') as stage, \
+             self.assertLogs('deposition_toolkit', level='ERROR'):
+            self.assertEqual(deposit.run(self.args), 1)
+        stage.assert_not_called()
+        error = load_manifest(self.structure_dir)['steps']['deposition']['error']
+        self.assertIn('no saved OneDep session ID', error)
+
+    def test_registry_diagnostics_classify_schema_and_permission_errors(self):
+        for sqlstate, expected in (('42703', 'Registry column is missing'),
+                                   ('42501', 'lacks permission'),
+                                   ('08006', 'OperationalError')):
+            with self.subTest(sqlstate=sqlstate):
+                driver_error = Exception('private-driver-details')
+                driver_error.sqlstate = sqlstate
+                reason = deposit._registry_lookup_failure_reason(
+                    OperationalError('private query', {}, driver_error)
+                )
+                self.assertIn(expected, reason)
+                self.assertNotIn('private', reason)
+
     def test_save_failure_keeps_recovery_details_in_manifest(self):
         with patch('deposition_toolkit.ledger.depositions.save_deposition',
                    side_effect=OperationalError('query', {}, Exception('offline'))), \
