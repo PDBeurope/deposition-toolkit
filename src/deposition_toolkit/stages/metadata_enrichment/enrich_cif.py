@@ -3,7 +3,9 @@
 import argparse
 import json
 import logging
+import reprlib
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import EllipsisType
 from typing import Any, Dict, List, Sequence, Tuple
 import gemmi
@@ -48,6 +50,16 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 
+
+def _value_preview(values: Any) -> str:
+    """Keep diagnostic values useful without dumping entire CIF columns."""
+    preview = reprlib.Repr()
+    preview.maxlist = 5
+    preview.maxtuple = 5
+    preview.maxstring = 120
+    return preview.repr(values)
+
+
 class CifDataStorage:
     """A container for holding and writing mmCIF data."""
 
@@ -91,6 +103,23 @@ class CifDataStorage:
         """Writes the stored data to an mmCIF file."""
         logger.info("Writing CIF file...")
         self.convert_values_to_none()
+
+        mismatches = []
+        for category, items in self.data.items():
+            lengths = {item: len(values) for item, values in items.items()
+                       if isinstance(values, (list, tuple))}
+            if len(set(lengths.values())) <= 1:
+                continue
+            details = ", ".join(f"{category}.{item}={length} rows"
+                                for item, length in lengths.items())
+            mismatches.append(details)
+            logger.error("mmCIF category %s has unequal column lengths: %s", category, details)
+            for item, values in items.items():
+                logger.error("mmCIF item %s.%s: rows=%s; values=%s",
+                             category, item, lengths.get(item, "non-list"), _value_preview(values))
+        if mismatches:
+            raise ValueError("mmCIF columns must have equal length within each category: "
+                             + "; ".join(mismatches))
 
         doc = gemmi.cif.Document()
         block = doc.add_new_block(block_name)
@@ -193,6 +222,15 @@ def enrich_from_json(storage: CifDataStorage, json_data: Dict[str, Any]) -> None
         for item_name, value in items.items():
             if value is None:
                 continue  # Skip nulls
+
+            previous = storage.data.get(category, {}).get(item_name)
+            new_values = value if isinstance(value, list) else [value]
+            if isinstance(previous, list) and len(previous) != len(new_values):
+                logger.info(
+                    "JSON override %s.%s changes row count from %d to %d; previous=%s; replacement=%s",
+                    category, item_name, len(previous), len(new_values),
+                    _value_preview(previous), _value_preview(new_values),
+                )
 
             # mmCIF categories are typically looped → values must be lists
             if isinstance(value, list):
@@ -658,12 +696,19 @@ def enrich_cif_file(
     dictionary_path: Path | None | EllipsisType = ...,
     validation_log_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Enrich the first CIF block, using the configured dictionary unless None disables validation."""
+    """Enrich the first CIF block and preserve all additional blocks in order.
+
+    Use the configured dictionary unless None disables validation.
+    """
     input_cif = Path(input_cif)
     input_json = Path(input_json)
     output_cif = Path(output_cif or input_cif)
     logger.info("Reading input CIF...")
     doc = gemmi.cif.read_file(str(input_cif))
+    if not len(doc):
+        raise ValueError(f"Input CIF contains no data blocks: {input_cif}")
+    if any(block.name.lower() == entry_id.lower() for block in list(doc)[1:]):
+        raise ValueError(f"Entry ID {entry_id!r} conflicts with a preserved CIF data block name")
     block = doc[0]
 
     storage = CifDataStorage()
@@ -677,10 +722,19 @@ def enrich_cif_file(
     normalize_ids(storage)
     enrich_from_json(storage, json_data)
     enrich_chem_comp(storage)
-    storage.write_to_cif(str(output_cif), block_name=entry_id)
-
-    updater = CifSequenceUpdater(str(output_cif), str(output_cif))
-    updater.process()
+    # The sequence updater requires a single-block document. Keep the original
+    # document intact until processing succeeds, then restore its other blocks.
+    with TemporaryDirectory(prefix="deposition-enrich-") as directory:
+        working_cif = Path(directory) / output_cif.name
+        storage.write_to_cif(str(working_cif), block_name=entry_id)
+        updater = CifSequenceUpdater(str(working_cif), str(working_cif))
+        updater.process()
+        enriched_doc = gemmi.cif.read_file(str(working_cif))
+        for preserved_block in list(doc)[1:]:
+            logger.info("Preserving additional CIF data block: %s", preserved_block.name)
+            enriched_doc.add_copied_block(preserved_block)
+        enriched_doc.write_file(str(output_cif))
+    logger.info("Enriched CIF written to %s (%d data blocks)", output_cif, len(enriched_doc))
 
     result: dict[str, Any] = {
         "input_cif": str(input_cif),

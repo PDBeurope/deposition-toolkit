@@ -104,6 +104,56 @@ class EnrichmentLogTests(unittest.TestCase):
         self.assertEqual(result["validation_log"], str(log_path))
         self.assertEqual(result["validation_warnings"], 1)
 
+    def test_multiple_input_blocks_enriches_first_and_preserves_remaining_blocks(self):
+        self.cif_path.write_text(
+            self.cif_path.read_text()
+            + "_struct.pdbx_descriptor 'First block'\n"
+            + "data_second\n_entry.id second\n_struct.pdbx_descriptor 'Second block'\n"
+            + "data_third\n_entry.id third\n_struct.pdbx_descriptor 'Third block'\n"
+            + "loop_\n_chem_comp_atom.atom_id\n_chem_comp_atom.type_symbol\nC1 C\nO1 O\n"
+        )
+        original = gemmi.cif.read_file(str(self.cif_path))
+        preserved = [block.as_string() for block in list(original)[1:]]
+        with patch("validate_mmcif.validate", return_value=[]) as validate:
+            self.assertEqual(enrich_metadata.run(self.args), 0)
+
+        validate.assert_called_once_with(Path(self.args.dictionary), self.cif_path)
+        document = gemmi.cif.read_file(str(self.cif_path))
+        self.assertEqual([block.name for block in document], ["model", "second", "third"])
+        self.assertEqual([block.as_string() for block in list(document)[1:]], preserved)
+        block = document[0]
+        self.assertEqual(block.name, "model")
+        self.assertEqual(block.find_value("_entry.id"), "model")
+        self.assertEqual(block.find_value("_struct.title"), "'Enriched title'")
+        self.assertEqual(block.find_value("_struct.pdbx_descriptor"), "'First block'")
+        self.assertEqual(self.step()["status"], "done")
+
+    def test_multiple_blocks_are_preserved_with_separate_output(self):
+        self.cif_path.write_text(self.cif_path.read_text() + "data_comp_DRG\n_chem_comp.id DRG\n")
+        original = self.cif_path.read_text()
+        output = self.work_dir / "enriched.cif"
+        enrich_cif.enrich_cif_file(self.cif_path, self.metadata, output, dictionary_path=None)
+        self.assertEqual(self.cif_path.read_text(), original)
+        document = gemmi.cif.read_file(str(output))
+        self.assertEqual([block.name for block in document], ["model", "comp_DRG"])
+        self.assertEqual(document[0].find_value("_struct.title"), "'Enriched title'")
+        self.assertEqual(document[1].find_value("_chem_comp.id"), "DRG")
+
+    def test_sequence_update_failure_preserves_original_multiblock_file(self):
+        self.cif_path.write_text(self.cif_path.read_text() + "data_comp_DRG\n_chem_comp.id DRG\n")
+        original = self.cif_path.read_text()
+        with patch.object(enrich_cif.CifSequenceUpdater, "process", side_effect=RuntimeError("Sequence failure")):
+            with self.assertRaisesRegex(RuntimeError, "Sequence failure"):
+                enrich_cif.enrich_cif_file(self.cif_path, self.metadata, dictionary_path=None)
+        self.assertEqual(self.cif_path.read_text(), original)
+
+    def test_entry_id_conflict_with_preserved_block_fails_without_overwriting(self):
+        self.cif_path.write_text(self.cif_path.read_text() + "data_MODEL\n_chem_comp.id DRG\n")
+        original = self.cif_path.read_text()
+        with self.assertRaisesRegex(ValueError, "conflicts with a preserved CIF data block"):
+            enrich_cif.enrich_cif_file(self.cif_path, self.metadata, dictionary_path=None)
+        self.assertEqual(self.cif_path.read_text(), original)
+
 
 if __name__ == "__main__":
     unittest.main()
