@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from deposition_toolkit.commands import deposit
 from deposition_toolkit.ledger.depositions import find_session_id, save_deposition
 from deposition_toolkit.ledger.models import Base, DepositionRegistry
-from deposition_toolkit.stages.common.manifest import load_manifest, write_manifest
+from deposition_toolkit.stages.common.manifest import discover_structure_dirs, load_manifest, write_manifest
 from deposition_toolkit.stages.deposit.deposition import DepositionResult
 
 
@@ -196,6 +196,49 @@ class DepositCommandRegistryTests(RegistryFixture):
             self.assertEqual(deposit.run(self.args), 0)
         stage.assert_called_once()
         self.assertIn('Skipping 0 entries as they are marked as deposited; 1 entries to deposit.', output.getvalue())
+
+    def test_container_failure_manifests_do_not_block_400_new_structures(self):
+        container = self.work_dir / 'dataset-container'
+        container.mkdir()
+        self.structure_dir.rename(container / self.structure_dir.name)
+        for index in range(399):
+            directory = container / f'model-{index:03d}'
+            directory.mkdir()
+            write_manifest(directory, {
+                'structure_id': directory.name,
+                'steps': {'prepare_dataset': {'source_tarball': '/incoming/dataset.tgz'}},
+            })
+
+        # Containers without manifests are not structures either.
+        self.assertEqual(len(discover_structure_dirs(self.work_dir)), 400)
+        for path in (self.work_dir, container):
+            write_manifest(path, {'steps': {'deposition': {
+                'status': 'failed', 'error': 'Deposition registry lookup failed; no upload was started.',
+            }}})
+        originals = {path: (path / 'manifest.json').read_bytes()
+                     for path in (self.work_dir, container)}
+
+        def deposited(directory, **kwargs):
+            return DepositionResult(
+                structure_id=load_manifest(directory)['structure_id'], dataset='dataset', status='done',
+            )
+
+        output = io.StringIO()
+        with patch('deposition_toolkit.ledger.depositions.find_session_id', wraps=find_session_id) as lookup, \
+             patch.object(deposit, 'deposit_structure', side_effect=deposited) as stage, \
+             redirect_stdout(output):
+            self.assertEqual(deposit.run(self.args), 0)
+        self.assertEqual(lookup.call_count, 400)
+        self.assertEqual(stage.call_count, 400)
+        self.assertEqual({call.args[0] for call in lookup.call_args_list}, {'dataset'})
+        self.assertEqual(len({call.args[1] for call in lookup.call_args_list}), 400)
+        self.assertIn('400 structures; 400 succeeded, 0 failed', output.getvalue())
+        self.assertNotIn('Stopped early', output.getvalue())
+        for path, original in originals.items():
+            self.assertEqual((path / 'manifest.json').read_bytes(), original)
+        logs = self.work_dir / 'results' / 'logs' / 'deposition'
+        self.assertFalse((logs / 'run.log').exists())
+        self.assertFalse((logs / container.name / 'run.log').exists())
 
     def test_lookup_failure_prevents_upload(self):
         with patch('deposition_toolkit.ledger.depositions.find_session_id',

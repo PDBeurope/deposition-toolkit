@@ -177,8 +177,9 @@ def relative_to_work_dir(path: str | Path, work_dir: Path) -> str:
 
 def _has_structure_files(path: Path) -> bool:
     return any(
-        next(path.glob(pattern), None)
+        match.is_file()
         for pattern in (*STRUCTURE_FILE_PATTERNS, *COORDINATE_PATTERNS)
+        for match in path.glob(pattern)
     )
 
 
@@ -194,11 +195,20 @@ def discover_structure_dirs(work_dir: Path) -> list[Path]:
         raise FileNotFoundError(f"Work directory does not exist: {work_dir}")
 
     discovered: set[Path] = set()
+    with_files: set[Path] = set()
     for path in [work_dir, *work_dir.rglob("*")]:
         if not path.is_dir() or _should_prune(path, work_dir):
             continue
-        if _has_structure_files(path) or manifest_path(path).is_file():
+        if _has_structure_files(path):
+            with_files.add(path)
             discovered.add(path)
+        elif manifest_path(path).is_file():
+            discovered.add(path)
+
+    # Commands can leave failure manifests on dataset containers. A manifest
+    # alone must not turn an ancestor of actual structures into another entry.
+    containers = {parent for path in discovered for parent in path.parents}
+    discovered -= containers - with_files
 
     return sorted(discovered, key=lambda item: str(item.relative_to(work_dir)).lower())
 

@@ -33,7 +33,7 @@ Preparation defaults to `<DEPOSITION_TOOLKIT_WORKROOT>/work/<archive-name-withou
 
 ## Structure discovery and file selection
 
-`discover_structure_dirs()` recursively considers the work directory itself and descendant directories. A directory qualifies if it has `manifest.json` or an immediate file matching `*_struc.cif`, `*_struc.mmcif`, `*_lig.cif`, `*_lig.mmcif`, `*_sf.cif`, `*_sf.mmcif`, or `*_sf.ent`.
+`discover_structure_dirs()` recursively considers the work directory itself and descendant directories. A directory qualifies if it has `manifest.json` or an immediate file matching `*_struc.cif`, `*_struc.mmcif`, `*_lig.cif`, `*_lig.mmcif`, `*_sf.cif`, `*_sf.mmcif`, or `*_sf.ent`. Manifest-only directories containing other discovered structure directories are treated as containers and ignored, including failure manifests left by earlier commands. Directories with their own matching structure files remain eligible even when they contain nested structures. A directory whose name matches a structure-file pattern does not count as a file.
 
 Paths containing `.git`, `.hg`, `.svn`, `__pycache__`, `.ccd_cache`, `logs`, `results`, `generated_ccd_inputs`, `one-chain`, or `more-than-one-chain` are excluded from the returned structures. Discovery sorts paths without case sensitivity. Processing often keys output directories by the **directory basename**, so different nested structures should have unique basenames.
 
