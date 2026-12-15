@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import logging
 import os
 import shutil
@@ -17,12 +18,31 @@ from deposition_toolkit.config import get_settings
 logger = logging.getLogger("commit_ccds_to_cvs")
 
 
-def setup_logging() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(levelname)s:%(message)s",
-        stream=sys.stdout,
-    )
+def reset_logging() -> None:
+    """Close and detach all handlers on the commit logger."""
+    for handler in list(logger.handlers):
+        handler.close()
+    logger.handlers = []
+
+
+def setup_logging(log_file: Path | None = None) -> None:
+    """Configure console logging and an optional dedicated commit log file."""
+    reset_logging()
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+
+    console = logging.StreamHandler(sys.stdout)
+    console.setFormatter(logging.Formatter("%(levelname)s:%(message)s"))
+    console.setLevel(logging.INFO)
+    logger.addHandler(console)
+
+    if log_file is not None:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = logging.FileHandler(log_file, encoding="utf-8")
+        file_handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
+        file_handler.setLevel(logging.INFO)
+        logger.addHandler(file_handler)
+        logger.info("CVS commit log: %s", log_file)
 
 
 def ccd_id_from_path(path: Path) -> str | None:
@@ -155,13 +175,30 @@ def commit_file(ccd_id: str, relative_file: Path, message: str, dry_run: bool) -
     logger.info("Committed %s", ccd_id)
 
 
-def commit_folder(ccd_folder: Path, cvs_root: Path, message: str, dry_run: bool) -> int:
+def write_commit_results(path: Path, rows: Sequence[dict[str, str]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as csv_file:
+        writer = csv.DictWriter(csv_file, fieldnames=["ccd_id", "status", "relative_path", "error"])
+        writer.writeheader()
+        writer.writerows(rows)
+    logger.info("Wrote CVS commit results to %s", path)
+
+
+def commit_folder(
+    ccd_folder: Path,
+    cvs_root: Path,
+    message: str,
+    dry_run: bool,
+    *,
+    results_csv: Path | None = None,
+) -> int:
     ccd_files = find_ccd_files(ccd_folder)
     logger.info("Found %d CCD file(s) in %s", len(ccd_files), ccd_folder)
     logger.info("CVS root: %s", cvs_root)
 
     original_cwd = Path.cwd()
     failures = 0
+    rows: list[dict[str, str]] = []
     os.chdir(cvs_root)
     try:
         for ccd_id, source in sorted(ccd_files.items()):
@@ -170,11 +207,30 @@ def commit_folder(ccd_folder: Path, cvs_root: Path, message: str, dry_run: bool)
             try:
                 stage_file(source, relative_file, dry_run)
                 commit_file(ccd_id, relative_file, message, dry_run)
+                rows.append(
+                    {
+                        "ccd_id": ccd_id,
+                        "status": "would_commit" if dry_run else "committed",
+                        "relative_path": relative_file.as_posix(),
+                        "error": "",
+                    }
+                )
             except Exception as exc:
                 failures += 1
                 logger.error("Failed %s: %s", ccd_id, exc)
+                rows.append(
+                    {
+                        "ccd_id": ccd_id,
+                        "status": "failed",
+                        "relative_path": relative_file.as_posix(),
+                        "error": str(exc),
+                    }
+                )
     finally:
         os.chdir(original_cwd)
+
+    if results_csv is not None:
+        write_commit_results(results_csv, rows)
 
     logger.info("Complete: total=%d failed=%d", len(ccd_files), failures)
     return 1 if failures else 0
@@ -186,18 +242,32 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--commit_message", required=True, help="CVS commit message.")
     parser.add_argument("--cvs_path", help="CVS root. Defaults to CCD_CVS_PATH from settings.")
     parser.add_argument("--dry-run", action="store_true", help="Preview actions without changing CVS.")
+    parser.add_argument(
+        "--log-file",
+        help="Optional path for a dedicated CVS commit log. Console logging always remains enabled.",
+    )
+    parser.add_argument(
+        "--results-csv",
+        help="Optional CSV summarising per-CCD commit outcomes (ccd_id,status,relative_path,error).",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    setup_logging()
     args = parse_args(argv or sys.argv[1:])
-    return commit_folder(
-        ccd_folder=Path(args.ccd_folder).expanduser().resolve(),
-        cvs_root=resolve_cvs_root(args.cvs_path),
-        message=args.commit_message,
-        dry_run=args.dry_run,
-    )
+    log_file = Path(args.log_file).expanduser().resolve() if args.log_file else None
+    setup_logging(log_file)
+    results_csv = Path(args.results_csv).expanduser().resolve() if args.results_csv else None
+    try:
+        return commit_folder(
+            ccd_folder=Path(args.ccd_folder).expanduser().resolve(),
+            cvs_root=resolve_cvs_root(args.cvs_path),
+            message=args.commit_message,
+            dry_run=args.dry_run,
+            results_csv=results_csv,
+        )
+    finally:
+        reset_logging()
 
 
 if __name__ == "__main__":

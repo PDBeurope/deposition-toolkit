@@ -77,7 +77,9 @@ All under `results/ccd/final/`:
 | `ccd_processing_summary.csv` | Structure, ligand filename, deposit flag and CCD |
 | `ccd_processing_details.csv` | Above plus key, status, representative, matches and source path |
 | `ccd_processing_result.json` | Counts and artifact locations |
-| `ccd_processing.log` | Finaliser log |
+| `ccd_processing.log` | Finaliser log (also mirrors captured CVS helper output) |
+| `ccd_commit.log` | Dedicated CVS commit helper log (`cvs add` / `cvs commit` per CCD) |
+| `ccd_commit_results.csv` | Per-CCD commit outcomes (`ccd_id`, `status`, `relative_path`, `error`) |
 | `allocated_ccd_codes.csv` | Allocations made in this run, if any |
 | `renamed_by_structure/<structure>/<CCD>.cif` | All mapped ligands with real codes |
 | `new_ccds/<CCD>.cif` | One new representative per key, ready for CVS review |
@@ -93,6 +95,6 @@ All under `results/ccd/final/`:
 | `dry-run` | Require commit message; show intended directory creation, copying, adds and commits without making them |
 | `prompt` | Require a TTY, commit message, and exact `COMMIT_CCDS` response; then run helper |
 
-The helper accepts only three- or five-character alphanumeric CCD filenames, rejects duplicate source IDs, creates hash directories, copies files into the checkout, runs `cvs add` where needed and commits each component separately. It can partially succeed across components. There is no global rollback. `--cvs-path` changes the commit destination but not allocation checks.
+The helper accepts only three- or five-character alphanumeric CCD filenames, rejects duplicate source IDs, creates hash directories, copies files into the checkout, runs `cvs add` where needed and commits each component separately. It can partially succeed across components. There is no global rollback. `--cvs-path` changes the commit destination but not allocation checks. Commit diagnostics are written to `ccd_commit.log` and `ccd_commit_results.csv` under `results/ccd/final/`, and the helper's captured output is also appended to `ccd_processing.log`.
 
 **Review limits:** a preview still writes reports and mapped CCD outputs. Without `--allocate-codes`, valid rows containing `PENDING_ALLOCATION` produce manifest status `pending allocation`, a separate terminal count and exit status `0`. The placeholder is never installed as a usable ligand CCD mapping. Missing InChIKeys, invalid mappings/provenance and finaliser errors remain failures; unresolved codes also fail if allocation was requested. Stale `new_ccds` files are not purged and the commit helper scans its entire folder; inspect it before committing. Existing key matches establish descriptor equality, not a complete chemistry quality assessment. `is_real_ccd_id()` only rejects blank and known placeholder values; the later CVS helper has stricter length/character checks.

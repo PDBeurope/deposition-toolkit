@@ -39,7 +39,7 @@ Detailed output goes to `results/logs/<step>/<structure-relative-path>/run.log`.
 
 For enrichment the step directory is `metadata_enrichment`. Its summary includes coordinate-file and validation totals. For CCD creation, the summary includes the total generated CCD files and the distribution of 1, 2, 3, etc. ligand instances per successful structure. These are instance counts, including separate conformations, rather than unique chemical compounds. Failed structures and their possible partial outputs are excluded from those ligand totals.
 
-Finalisation runs across the dataset: per-structure logs contain the mapped ligand rows and links to shared outputs, including `results/ccd/final/ccd_processing.log` for the batch diagnostics. Interactive commit prompts remain visible. `--commit-only` uses the finaliser's shared log and does not update per-structure results.
+Finalisation runs across the dataset: per-structure logs contain the mapped ligand rows and links to shared outputs, including `results/ccd/final/ccd_processing.log` for the batch diagnostics. When CVS commit runs, also inspect `results/ccd/final/ccd_commit.log` and `ccd_commit_results.csv` for per-CCD add/commit outcomes. Interactive commit prompts remain visible. `--commit-only` uses the finaliser's shared logs (including the commit log) and does not update per-structure results.
 
 Use global `--verbose` before the command to keep detailed diagnostics visible while also saving them in logs. Stage-specific verbosity flags control how much detail their stages generate.
 
