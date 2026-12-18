@@ -40,7 +40,7 @@ Instances group on alternate ID, component ID, label asym/entity/sequence IDs, i
 ## Chemistry construction
 
 - Restraints supply atom names/elements, ideal coordinates and bonds. Matching coordinate atoms supply model coordinates; unavailable model coordinates stay missing.
-- Element mismatches fail. Output atom `charge` is currently hardcoded to `0`; nonzero restraint partial charges are logged rather than translated into formal charges.
+- Element mismatches fail. Formal charges come from the restraint `_chem_comp_atom`: an explicit `charge` column is used when present; otherwise a whole-number `partial_charge` (grade2 writes e.g. `1.000` for -NH3+) is the formal charge. The charge is applied to the RDKit atom before sanitising and written to the output atom `charge`. Non-integer partial charges are logged and treated as neutral (`0`). A non-integer `charge` value fails the structure.
 - RDKit builds a molecule and 3D conformer, sanitizes it, kekulizes aromatic bonds and assigns stereochemistry. Bond orders emitted to CIF are `SING`, `DOUB`, or `TRIP`; aromatic flags derive from source aromatic bonds.
 - Unassigned stereocenters are enumerated. The first enumerated stereoisomer supplies analysis descriptors and the diagram; ambiguity generates a warning. The stage's RDKit InChIKey/SMILES are analysis/log results, not the finaliser's descriptor source, which comes from annotated CIFs.
 - Generated data includes component summary, atom/bond loops and audit metadata. Audit values currently include processing site `PDBE`, annotator `GE`, and details supplied by `--audit-details` (default `Created for OpenBind`).
