@@ -224,3 +224,7 @@ docs/.jekyll-cache/
 docs/.jekyll-metadata
 docs/.bundle/
 docs/vendor/
+
+# Local-only agent guidance and tooling (not synced)
+AGENTS.md
+local_tools/
