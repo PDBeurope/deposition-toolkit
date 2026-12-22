@@ -60,6 +60,7 @@ class AtomRow:
     ideal_y: str
     ideal_z: str
     partial_charge: str | None = None
+    formal_charge: int = 0
 
 
 @dataclass(frozen=True)
@@ -384,7 +385,7 @@ def _read_restraint_atoms(block: gemmi.cif.Block) -> list[AtomRow]:
     category = block.get_mmcif_category("_chem_comp_atom.")
     required_columns = ["comp_id", "atom_id", "type_symbol", "x", "y", "z"]
     _require_columns("_chem_comp_atom", category, required_columns)
-    rows = _category_rows(category, required_columns + ["partial_charge"])
+    rows = _category_rows(category, required_columns + ["partial_charge", "charge"])
     atoms: list[AtomRow] = []
     for row in rows:
         atoms.append(
@@ -396,6 +397,7 @@ def _read_restraint_atoms(block: gemmi.cif.Block) -> list[AtomRow]:
                 ideal_y=row["y"],
                 ideal_z=row["z"],
                 partial_charge=row.get("partial_charge"),
+                formal_charge=_formal_charge(row),
             )
         )
     if not atoms:
@@ -559,7 +561,7 @@ def _build_chem_comp_atom_rows(
                 "comp_id": atom.comp_id,
                 "atom_id": atom.atom_id,
                 "type_symbol": atom.type_symbol,
-                "charge": "0",
+                "charge": str(atom.formal_charge),
                 "pdbx_align": "1",
                 "pdbx_aromatic_flag": "Y" if atom.atom_id in aromatic_atoms else "N",
                 "model_Cartn_x": model_x,
@@ -797,9 +799,38 @@ def _parse_float(value: str | None) -> float | None:
     return float(normalized)
 
 
+FORMAL_CHARGE_TOLERANCE = 0.001
+
+
+def _is_whole_number(value: float) -> bool:
+    return abs(value - round(value)) <= FORMAL_CHARGE_TOLERANCE
+
+
+def _formal_charge(row: dict[str, str]) -> int:
+    """Return the formal charge of a restraint atom.
+
+    An explicit ``_chem_comp_atom.charge`` wins. Otherwise a whole-number
+    ``partial_charge`` (grade2 writes formal charges there, e.g. ``1.000`` for
+    -NH3+) is used. Non-integer partial charges are partial charges, not formal
+    charges, and are ignored here.
+    """
+    explicit = _parse_float(row.get("charge"))
+    if explicit is not None:
+        if not _is_whole_number(explicit):
+            raise CifProcessingError(f"Non-integer formal charge in restraint _chem_comp_atom.charge: {explicit}")
+        return round(explicit)
+    partial = _parse_float(row.get("partial_charge"))
+    if partial is not None and _is_whole_number(partial):
+        return round(partial)
+    return 0
+
+
 def _log_non_zero_partial_charge(restraint_file_name: str, atom: AtomRow) -> None:
     partial_charge = _parse_float(atom.partial_charge)
     if partial_charge is None:
+        return
+    if _is_whole_number(partial_charge):
+        # Used as the formal charge (see _formal_charge); not a partial charge.
         return
     if round(partial_charge, 2) != 0.00:
         LOGGER.warning(

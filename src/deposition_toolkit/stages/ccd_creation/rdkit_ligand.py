@@ -22,6 +22,7 @@ LOGGER = logging.getLogger(__name__)
 class AtomLike(Protocol):
     atom_id: str
     type_symbol: str
+    formal_charge: int
 
 
 class BondLike(Protocol):
@@ -94,6 +95,7 @@ def _build_mol(
 
     for atom in atoms:
         rdkit_atom = Chem.Atom(atom.type_symbol.title())
+        rdkit_atom.SetFormalCharge(int(atom.formal_charge))
         atom_index = rw_mol.AddAtom(rdkit_atom)
         atom_index_by_id[atom.atom_id] = atom_index
         atom_id_by_index[atom_index] = atom.atom_id

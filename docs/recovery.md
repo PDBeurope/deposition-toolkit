@@ -66,7 +66,7 @@ These are implementation observations, not guarantees that all related edge case
 | Identity and paths | Output grouping uses structure basenames; preserve uniqueness. Different archive-suffix helpers can derive different names |
 | Validation scope | File selectors and suffix support differ by command; no universal “all inputs validated” guarantee |
 | Enrichment | Fixed reference lists, single-block assumption, write before validation, CCD fallbacks can log without failing |
-| Chemistry | Zero formal charges in creation output; stereochemistry ambiguity and missing conformer atoms require review |
+| Chemistry | Formal charges come only from an explicit `charge` column or whole-number `partial_charge`; fractional partial charges are treated as neutral; stereochemistry ambiguity and missing conformer atoms require review |
 | Finalisation | Low descriptor-count guard only logs; broad real-code predicate; generated CCD rewrite uses regex |
 | Coordinate renaming | Supported categories only; all variants prechecked, but writes are not atomic as a group |
 | New uploads | Individual file-check reports are not all gated as they are during re-upload |
