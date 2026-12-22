@@ -20,6 +20,7 @@ Read the failed structure's `manifest.json`, the referenced logs and the relevan
 | Annotation fails | Inspect both round logs and tool/license/library paths; executable presence alone is insufficient |
 | `PENDING_ALLOCATION` | Review preview, then provide a prior code map or deliberately allocate new codes |
 | `EXISTS_IN_DB` | Descriptor source knows chemistry but lacks a component ID; supply a cache with actual IDs |
+| CVS commit fails or partially succeeds | Inspect `results/ccd/final/ccd_commit.log` and `ccd_commit_results.csv`; commits are per-component with no global rollback. Helper output is also mirrored in `ccd_processing.log` |
 | Renaming reports changed/missing identity | Do not guess atom mappings; regenerate provenance against intended coordinates and reuse prior code allocations |
 | Cleanup succeeds with differences | Examine cutoff logs; differences are not necessarily failing outcomes |
 | Deposit registry lookup fails | Check schema, connectivity, manifest identity and nullable-session manual entries; this structure has not begun upload |

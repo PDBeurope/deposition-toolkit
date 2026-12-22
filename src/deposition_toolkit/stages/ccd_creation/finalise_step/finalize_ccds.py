@@ -615,6 +615,8 @@ def run_cvs_commit(
     commit_message: str,
     mode: str,
     cvs_path: str | None,
+    *,
+    output_dir: Path | None = None,
 ) -> None:
     if mode == "never":
         logger.info("CVS commit disabled by --commit-mode never")
@@ -631,6 +633,13 @@ def run_cvs_commit(
     elif mode != "dry-run":
         raise RuntimeError(f"Unsupported commit mode: {mode}")
 
+    commit_log = None
+    results_csv = None
+    if output_dir is not None:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        commit_log = output_dir / "ccd_commit.log"
+        results_csv = output_dir / "ccd_commit_results.csv"
+
     command = [
         sys.executable,
         str(COMMIT_SCRIPT),
@@ -643,9 +652,33 @@ def run_cvs_commit(
         command.extend(["--cvs_path", cvs_path])
     if mode == "dry-run":
         command.append("--dry-run")
+    if commit_log is not None:
+        command.extend(["--log-file", str(commit_log)])
+    if results_csv is not None:
+        command.extend(["--results-csv", str(results_csv)])
 
     logger.info("Running CVS helper: %s", shlex.join(command))
-    subprocess.run(command, check=True)
+    if commit_log is not None:
+        logger.info("CVS commit log: %s", commit_log)
+    if results_csv is not None:
+        logger.info("CVS commit results CSV: %s", results_csv)
+
+    # Capture helper output so ccd_processing.log also retains commit diagnostics.
+    # Interactive prompts already ran above; the helper itself is non-interactive.
+    result = subprocess.run(
+        command,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    if result.stdout and result.stdout.strip():
+        logger.info("CVS helper output:\n%s", result.stdout.rstrip())
+    if result.returncode != 0:
+        hint = f" See {commit_log}." if commit_log is not None else ""
+        raise RuntimeError(
+            f"CVS helper failed with exit code {result.returncode}.{hint}"
+        )
 
 
 def write_result_json(
@@ -771,6 +804,7 @@ def run_processing(args: argparse.Namespace) -> int:
         commit_message=args.commit_message,
         mode=args.commit_mode,
         cvs_path=args.cvs_path,
+        output_dir=output_dir,
     )
 
     logger.info("CCD finalization complete")
@@ -788,6 +822,7 @@ def run_commit_only(args: argparse.Namespace) -> int:
         commit_message=args.commit_message,
         mode=args.commit_mode,
         cvs_path=args.cvs_path,
+        output_dir=output_dir,
     )
     return 0
 

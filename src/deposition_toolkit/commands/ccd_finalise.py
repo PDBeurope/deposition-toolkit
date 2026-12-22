@@ -138,6 +138,8 @@ def run(args: argparse.Namespace) -> int:
         details_csv,
         final_dir / "ccd_processing_result.json",
         final_dir / "ccd_processing.log",
+        final_dir / "ccd_commit.log",
+        final_dir / "ccd_commit_results.csv",
     ]
     any_failed = bool(exit_code)
     for structure_dir in structure_dirs:
