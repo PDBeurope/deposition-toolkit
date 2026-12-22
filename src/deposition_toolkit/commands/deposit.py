@@ -23,6 +23,7 @@ from .progress import BatchProgress
 from .shared import (
     print_run_summary,
     structure_log,
+    STEP_CCD_CREATION,
     STEP_DEPOSITION,
     dataclass_to_dict,
     require_structures,
@@ -65,8 +66,16 @@ def run(
         if step.get("status") != "done" or step.get("reports", {}).get("dry_run"):
             pending.append(structure_dir)
     skipped = len(structure_dirs) - len(pending)
+    held = [
+        path for path in pending
+        if load_manifest(path)["steps"].get(STEP_CCD_CREATION, {}).get("status") == "needs review"
+    ]
+    pending = [path for path in pending if path not in held]
     print(f"Skipping {skipped} entries as they are marked as deposited; "
           f"{len(pending)} entries to {'check (dry run)' if args.dry_run else 'deposit'}.")
+    if held:
+        print(f"Holding {len(held)} entries awaiting ligand charge review: "
+              + ", ".join(str(path.relative_to(work_dir)) for path in held))
     structure_dirs = pending
     if not structure_dirs:
         return 0

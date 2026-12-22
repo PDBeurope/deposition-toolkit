@@ -10,14 +10,45 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import gemmi
 
-from deposition_toolkit.stages.common.manifest import set_top_level_fields
+from deposition_toolkit.stages.common.manifest import load_manifest, relative_to_work_dir, set_top_level_fields
 
 try:
+    from .charge_review import (
+        ACCEPT,
+        NEUTRALIZE,
+        REFUSE,
+        REVIEW_FIELD,
+        ChargeReviewError,
+        audit_suffix,
+        charged_atoms,
+        file_sha256,
+        format_charges,
+        is_pending,
+        neutralize,
+        new_entry,
+        reconcile_entry,
+    )
     from .rdkit_ligand import RdkitLigandAnalysis, analyze_ligand
 except ImportError:  # pragma: no cover - keeps direct script execution working.
+    from charge_review import (
+        ACCEPT,
+        NEUTRALIZE,
+        REFUSE,
+        REVIEW_FIELD,
+        ChargeReviewError,
+        audit_suffix,
+        charged_atoms,
+        file_sha256,
+        format_charges,
+        is_pending,
+        neutralize,
+        new_entry,
+        reconcile_entry,
+    )
     from rdkit_ligand import RdkitLigandAnalysis, analyze_ligand
 
 
@@ -180,15 +211,26 @@ def main() -> int:
 class CcdDirectoryBuilder:
     """Convert a directory of coordinate/restraint CIFs into CCD-style output files."""
 
-    def __init__(self, input_dir: Path, output_dir: Path, audit_details: str | None = None):
+    def __init__(
+        self,
+        input_dir: Path,
+        output_dir: Path,
+        audit_details: str | None = None,
+        work_dir: Path | None = None,
+    ):
         self.input_dir = input_dir
         self.output_dir = output_dir
         self.audit_details = AUDIT_DETAILS if audit_details is None else audit_details
+        self.work_dir = work_dir
+        self.pending_review: list[str] = []
+        self.manual_components: list[str] = []
+        self.review_diagrams: list[Path] = []
 
     def run(self) -> list[Path]:
         self._validate_directories()
         # A failed rebuild must not leave earlier allocations available for renaming.
         set_top_level_fields(self.input_dir, ccd_ligands=[])
+        self.pending_review, self.manual_components, self.review_diagrams = [], [], []
         discovery = _discover_cif_files(self.input_dir)
         restraint_definitions = _load_restraint_definitions(discovery.restraint_paths)
         coordinate_block = _load_coordinate_block(discovery.coordinate_path)
@@ -196,9 +238,18 @@ class CcdDirectoryBuilder:
         ligand_records = []
 
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        # Stage-2 annotation picks up every CIF here, so held or refused components must leave none behind.
+        _clear_stage_outputs(self.output_dir)
+
+        plan = self._review_charges(restraint_definitions, coordinate_rows)
+        if self.pending_review:
+            return []
 
         outputs: list[Path] = []
-        for restraint in restraint_definitions:
+        for original in restraint_definitions:
+            if plan[original.comp_id] is None:
+                continue
+            restraint, audit_details = plan[original.comp_id]
             matched_rows = [row for row in coordinate_rows if row.label_comp_id == restraint.comp_id]
             self._validate_coordinate_coverage(restraint, matched_rows)
             instances = _group_instances(restraint.comp_id, matched_rows)
@@ -224,7 +275,7 @@ class CcdDirectoryBuilder:
                 rdkit_analysis = _analyze_ligand_with_rdkit(restraint, instance, diagram_path)
                 _log_rdkit_analysis(instance, rdkit_analysis)
                 output_document = _build_output_document(
-                    audit_details=self.audit_details,
+                    audit_details=audit_details,
                     chem_comp=_build_chem_comp(restraint.comp_id, instance),
                     chem_comp_atom=_build_chem_comp_atom_rows(
                         restraint_atoms=list(restraint.atoms),
@@ -250,6 +301,114 @@ class CcdDirectoryBuilder:
         set_top_level_fields(self.input_dir, ccd_ligands=ligand_records)
         return outputs
 
+    def _review_charges(
+        self,
+        restraint_definitions: list[RestraintDefinition],
+        coordinate_rows: list[CoordinateRow],
+    ) -> dict[str, tuple[RestraintDefinition, str] | None]:
+        """Apply annotator decisions to charged components.
+
+        Returns, per component, the restraint and audit details to build from, or ``None``
+        when CCD pre-creation was refused. Undecided components are listed in
+        ``pending_review`` and hold the whole structure.
+        """
+        previous = load_manifest(self.input_dir).get(REVIEW_FIELD) or {}
+        reviews: dict[str, dict] = {}
+        plan: dict[str, tuple[RestraintDefinition, str] | None] = {}
+        for restraint in restraint_definitions:
+            charges = charged_atoms(restraint.atoms)
+            if not charges:
+                plan[restraint.comp_id] = (restraint, self.audit_details)
+                continue
+
+            current = new_entry(restraint.path.name, charges, file_sha256(restraint.path))
+            try:
+                entry, stale = reconcile_entry(previous.get(restraint.comp_id), current)
+            except ChargeReviewError as error:
+                raise CifProcessingError(f"Charge review for comp_id={restraint.comp_id}: {error}") from error
+            if stale:
+                LOGGER.warning(
+                    "Restraint %s changed since the charge decision for comp_id=%s; decision discarded",
+                    restraint.path.name,
+                    restraint.comp_id,
+                )
+            LOGGER.warning(
+                "Formal charges in restraint %s comp_id=%s: %s (net %+d)",
+                restraint.path.name,
+                restraint.comp_id,
+                ", ".join(
+                    f"{atom.atom_id}/{atom.type_symbol}:{atom.formal_charge:+d}"
+                    for atom in restraint.atoms
+                    if atom.formal_charge
+                ),
+                entry["net_charge"],
+            )
+
+            decision = entry["decision"]
+            if decision == REFUSE:
+                LOGGER.info("CCD pre-creation refused for comp_id=%s; left for manual processing", restraint.comp_id)
+                plan[restraint.comp_id] = None
+                self.manual_components.append(restraint.comp_id)
+            elif decision == ACCEPT:
+                plan[restraint.comp_id] = (restraint, self.audit_details + audit_suffix(entry))
+            elif decision == NEUTRALIZE:
+                try:
+                    neutral = self._neutralize(restraint, coordinate_rows)
+                    plan[restraint.comp_id] = (neutral, self.audit_details + audit_suffix(entry))
+                except ChargeReviewError as error:
+                    entry["error"] = str(error)
+                    LOGGER.error("Cannot neutralize comp_id=%s: %s", restraint.comp_id, error)
+
+            if is_pending(entry):
+                self.pending_review.append(restraint.comp_id)
+                entry["diagram"] = self._review_diagram(restraint)
+            reviews[restraint.comp_id] = entry
+
+        set_top_level_fields(self.input_dir, **{REVIEW_FIELD: reviews})
+        if self.pending_review:
+            LOGGER.warning(
+                "Structure held for charge review; no CCDs written. Pending: %s",
+                ", ".join(f"{comp_id} ({format_charges(reviews[comp_id]['charged_atoms'])})" for comp_id in self.pending_review),
+            )
+        return plan
+
+    def _neutralize(self, restraint: RestraintDefinition, coordinate_rows: list[CoordinateRow]) -> RestraintDefinition:
+        neutral = neutralize(restraint.atoms, restraint.bonds)
+        model_atom_ids = {row.label_atom_id for row in coordinate_rows if row.label_comp_id == restraint.comp_id}
+        modelled = [atom_id for atom_id in neutral.removed_atom_ids if atom_id in model_atom_ids]
+        if modelled:
+            raise ChargeReviewError(
+                f"neutralizing removes {', '.join(modelled)}, which the model coordinates contain; "
+                "remove it from the model or supply a neutral restraint."
+            )
+        try:
+            analyze_ligand(
+                atoms=list(neutral.atoms),
+                bonds=list(neutral.bonds),
+                instance=SimpleNamespace(comp_id=restraint.comp_id, instance_index=0, rows=()),
+            )
+        except Exception as error:
+            raise ChargeReviewError(
+                f"neutral form ({'; '.join(neutral.changes)}) is not chemically valid: {error}"
+            ) from error
+        LOGGER.info("Neutralized comp_id=%s: %s", restraint.comp_id, "; ".join(neutral.changes))
+        return RestraintDefinition(path=restraint.path, comp_id=restraint.comp_id, atoms=neutral.atoms, bonds=neutral.bonds)
+
+    def _review_diagram(self, restraint: RestraintDefinition) -> str | None:
+        diagram_path = self.output_dir / f"{restraint.comp_id}__review.png"
+        try:
+            analyze_ligand(
+                atoms=list(restraint.atoms),
+                bonds=list(restraint.bonds),
+                instance=SimpleNamespace(comp_id=restraint.comp_id, instance_index=0, rows=()),
+                diagram_path=diagram_path,
+            )
+        except Exception as error:
+            LOGGER.warning("Could not draw review diagram for comp_id=%s: %s", restraint.comp_id, error)
+            return None
+        self.review_diagrams.append(diagram_path)
+        return relative_to_work_dir(diagram_path, self.work_dir) if self.work_dir else str(diagram_path)
+
     def _validate_directories(self) -> None:
         if not self.input_dir.is_dir():
             raise CifProcessingError(f"Input directory not found: {self.input_dir}")
@@ -272,6 +431,12 @@ class CcdDirectoryBuilder:
                 "Coordinate file contains atom ids not found in restraint "
                 f"_chem_comp_atom for component {restraint.comp_id!r}: {', '.join(unexpected_atom_ids)}"
             )
+
+
+def _clear_stage_outputs(output_dir: Path) -> None:
+    for path in output_dir.iterdir():
+        if path.is_file() and path.suffix.lower() in {".cif", ".png"}:
+            path.unlink()
 
 
 def _discover_cif_files(input_dir: Path) -> FileDiscovery:
