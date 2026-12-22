@@ -16,11 +16,13 @@ deposition-toolkit ccd-creation "$WORK_DIR" --audit-details "Created for my proj
 
 ```mermaid
 flowchart TD
-    A[Clear old manifest ccd_ligands] --> B[Classify immediate .cif files]
+    A[Clear old manifest ccd_ligands and stage-1 CIF/PNG outputs] --> B[Classify immediate .cif files]
     B --> C{One coordinate file and restraint definitions?}
     C -->|No| X[Fail structure]
     C -->|Yes| D[Read atoms and bonds for each restraint component]
-    D --> E[Match coordinate rows by component ID]
+    D --> R{Charged component without a decision?}
+    R -->|Yes| H[Hold structure: needs review, review diagram, no CCDs]
+    R -->|No| E[Match coordinate rows by component ID]
     E --> F[Validate coverage and group residue instances]
     F --> G[Build RDKit molecule, sanitize and kekulize]
     G --> H[Analyze stereochemistry; draw molecule]
@@ -47,4 +49,57 @@ Instances group on alternate ID, component ID, label asym/entity/sequence IDs, i
 
 **Outputs:** a concise batch summary with success/failure counts, total generated ligand instances and their distribution per successful structure; `results/logs/ccd_creation/<structure-relative-path>/run.log` linked by the manifest step’s `log` field; `results/ccd/stage_1/<structure>/<component>__NNN.cif` and `.png`; `results/logs/ccd_creation/<structure>.log`; top-level `ccd_ligands`. The wrapper lists generated CIFs and `ccd_count`; diagrams are additional artifacts. Zero generated files or an exception fails the structure.
 
-**Edges:** alternative conformations are separate instances, so shared/missing atoms deserve review. Missing atoms in the RDKit conformer are left at default positions; this can affect stereochemistry. Unknown source bond types fall back to single in the RDKit mapping. Creation clears earlier manifest allocations before processing, but does not clear stale output CIFs/PNGs. Rebuild into reviewed output directories to avoid annotating old instances.
+**Edges:** alternative conformations are separate instances, so shared/missing atoms deserve review. Missing atoms in the RDKit conformer are left at default positions; this can affect stereochemistry. Unknown source bond types fall back to single in the RDKit mapping. Creation clears earlier manifest allocations and the structure's stage-1 `.cif`/`.png` outputs before processing, so held or refused components never leave old CIFs for `ccd-annotate`.
+
+## Charged ligand review
+
+CCDs are not created silently for charged ligands. Any restraint component with at least one atom whose formal charge is non-zero holds the **whole structure**, including net-neutral charge-separated groups:
+
+- No CCD CIF is written for any component and `ccd_ligands` stays empty.
+- The step status is `needs review`. This isn't counted as a failure: the rest of the batch continues and the exit code is unaffected.
+- A diagram is drawn to `results/ccd/stage_1/<structure>/<comp_id>__review.png`.
+- Each charged component gets an entry under the manifest's top-level `ccd_charge_review`:
+
+```json
+"ccd_charge_review": {
+  "HTX": {
+    "restraint": "htx_lig.cif",
+    "charged_atoms": {"N": 1},
+    "net_charge": 1,
+    "restraint_sha256": "…",
+    "diagram": "results/ccd/stage_1/<structure>/HTX__review.png",
+    "decision": null,
+    "annotator": null,
+    "note": null,
+    "error": null
+  }
+}
+```
+
+The annotator sets `decision` to one of these values (`neutralise` is accepted too):
+
+| Decision | Effect on re-run |
+| --- | --- |
+| `accept` | CCD created with the restraint's formal charges; `_pdbx_chem_comp_audit.details` gains `; formal charges accepted by <annotator>`. |
+| `neutralize` | CCD created from the neutral form (charge 0 everywhere); audit details gain `; neutralized to formal charge 0 by <annotator>`. |
+| `refuse` | No CCD for that component only; the structure's other components are still created. The component is listed in the step's `manual_ccd_components` for manual processing in OneDep. The status is `done`, or `manual ccd` if no component was created. |
+
+Neutralization adjusts hydrogens and bond orders rather than just zeroing the charge column:
+
+- Adjacent `+1`/`-1` atoms: the bond between them gains one order.
+- `+1` atoms with an attached hydrogen: one hydrogen is removed.
+- `-1` atoms: one hydrogen is added, with ideal coordinates at the tetrahedral angle.
+
+The result must pass RDKit sanitization. Two cases can't be neutralized: a `+1` atom with no hydrogen (e.g. quaternary ammonium) and a neutral form RDKit rejects (e.g. nitro). Removing a hydrogen that is present in the model coordinates also fails. In each case the entry's `error` is set and the structure stays in `needs review` until the decision changes.
+
+A decision only applies to the restraint file it was made for. If `restraint_sha256` no longer matches, the decision is discarded with a warning and the component returns to review. Replacing a charged restraint with a neutral one clears its review entry, so no decision is needed.
+
+**Batch workflow.** After each run, every pending component in the work directory is listed in `results/ccd/charge_review.csv`. When nothing is pending, the file is deleted. Fill in the `decision`, `annotator` (required) and optional `note` columns, then run:
+
+```bash
+deposition-toolkit ccd-creation "$WORK_DIR" --charge-decisions "$WORK_DIR/results/ccd/charge_review.csv" --only-needs-review
+```
+
+`--charge-decisions` validates every row before writing. An unknown structure, component or decision, or a missing annotator, aborts the import without updating any manifest. Rows with an empty decision are ignored. `--only-needs-review` processes only structures whose `ccd_creation` status is `needs review`. This matters because re-running `ccd-creation` on a structure resets its `ccd_ligands` and stage-1 outputs, even if they've already been annotated downstream.
+
+Downstream steps need no special handling for refused components. Those components have no stage-1 CIF and no `ccd_ligands` record, so `ccd-annotate`, `ccd-finalise` and `lig-rename` never see them. `deposit` refuses to upload structures still in `needs review`.
